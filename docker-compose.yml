@@ -1,0 +1,11 @@
+services:
+  db:
+    image: postgres:18
+    ports:
+      - "54321:5432"
+    environment:
+      POSTGRES_USER: dev
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: fit_tracker
+      POSTGRES_HOST_AUTH_METHOD: trust
+    restart: always

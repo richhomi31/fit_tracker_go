@@ -1,12 +1,21 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gorilla/mux"
+	"github.com/jmoiron/sqlx"
+	_ "github.com/lib/pq"
+
+	"github.com/richhomi31/fit_tracker_go.git/app/model"
+	"github.com/richhomi31/fit_tracker_go.git/app/repository"
 )
 
 type UserCredentials struct {
@@ -14,37 +23,7 @@ type UserCredentials struct {
 	Password string `json:"password"`
 }
 
-type Exercise struct {
-	Name        string `json:"name"`
-	MuscleGroup string `json:"muscle_group"`
-	Type        string `json:"type"` // "strength", "cardio", "cardio_gps"
-}
-
-type StrengthSet struct {
-	SetNumber int     `json:"set_number"`
-	WeightKg  float64 `json:"weight_kg"`
-	Reps      int     `json:"reps"`
-}
-
-type CardioSet struct {
-	DurationSeconds int     `json:"duration_seconds"`
-	DistanceM       float64 `json:"distance_m,omitempty"`
-}
-
-type WorkoutExercise struct {
-	ExerciseID int           `json:"exercise_id"`
-	Type       string        `json:"type"`
-	Sets       []StrengthSet `json:"sets,omitempty"`
-	Cardio     *CardioSet    `json:"cardio,omitempty"`
-}
-
-type CreateWorkoutRequest struct {
-	UserID     int               `json:"user_id"`
-	StartedAt  string            `json:"started_at"`
-	FinishedAt string            `json:"finished_at"`
-	Notes      string            `json:"notes"`
-	Exercises  []WorkoutExercise `json:"exercises"`
-}
+type HandlerFunc func(w http.ResponseWriter, r *http.Request)
 
 func sendJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -52,183 +31,479 @@ func sendJSON(w http.ResponseWriter, status int, data interface{}) {
 	json.NewEncoder(w).Encode(data)
 }
 
+// hashPassword — самое базовое хэширование: SHA-256 в hex
+func hashPassword(password string) string {
+	sum := sha256.Sum256([]byte(password))
+	return hex.EncodeToString(sum[:])
+}
+
+// проверка введенного текста при регистрации
+func validateUser(user *model.User) string {
+	user.Email = strings.TrimSpace(user.Email)
+	user.Name = strings.TrimSpace(user.Name)
+	if user.Email == "" || !strings.Contains(user.Email, "@") {
+		return "Wrong email"
+	}
+	if user.PasswordHash == "" {
+		return "Password can't be empty"
+	}
+	if user.Name == "" {
+		return "Name can't be empty"
+	}
+	if user.Gender != nil && *user.Gender != "M" && *user.Gender != "F" {
+		return "Gender must be M or F"
+	}
+	return ""
+}
+
 // USERS
 // Регистрация
-func registerUser(w http.ResponseWriter, r *http.Request) {
-	var creds UserCredentials
-	if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
-		sendJSON(w, http.StatusBadRequest, map[string]string{"error": "Неверный формат данных"})
-		return
+func registerUser(userRepository *repository.UserRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var user model.User
+		if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
+			w.Write([]byte("Wrong JSON"))
+			return
+		}
+		if msg := validateUser(&user); msg != "" {
+			w.Write([]byte(msg))
+			return
+		}
+		user.PasswordHash = hashPassword(user.PasswordHash)
+
+		err := userRepository.CreateUser(&user)
+
+		if err != nil {
+			w.Write([]byte("User can't create"))
+			return
+		}
+
+		w.Write([]byte("Create User"))
 	}
-	// В реале: проверка уникальности, хэширование, INSERT INTO users
-	sendJSON(w, http.StatusCreated, map[string]string{
-		"message": "Пользователь зарегистрирован",
-		"user_id": "1",
-	})
 }
 
 // Вход
-func loginUser(w http.ResponseWriter, r *http.Request) {
-	var creds UserCredentials
-	if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
-		sendJSON(w, http.StatusBadRequest, map[string]string{"error": "Неверный формат данных"})
-		return
-	}
+func loginUser(userRepository *repository.UserRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var creds UserCredentials
+		if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
+			w.Write([]byte("Wrong JSON"))
+			return
+		}
+		if strings.TrimSpace(creds.Email) == "" || creds.Password == "" {
+			w.Write([]byte("Email and password can't be empty"))
+			return
+		}
 
-	sendJSON(w, http.StatusOK, map[string]string{
-		"message": "Успешный вход",
-		"user_id": "1",
-		"name":    "Иван",
-	})
+		user, err := userRepository.GetUserByEmail(creds.Email)
+
+		if err != nil || user.PasswordHash != hashPassword(creds.Password) {
+			w.Write([]byte("Wrong email or password"))
+			return
+		}
+
+		sendJSON(w, http.StatusOK, map[string]interface{}{
+			"message": "Успешный вход",
+			"user_id": user.ID,
+			"name":    user.Name,
+		})
+	}
+}
+
+// обновление
+func updateUser(userRepository *repository.UserRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		id, err := strconv.Atoi(vars["id"])
+		if err != nil {
+			w.Write([]byte("Wrong id"))
+			return
+		}
+
+		var user model.User
+		if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
+			w.Write([]byte("Wrong JSON"))
+			return
+		}
+
+		if msg := validateUser(&user); msg != "" {
+			w.Write([]byte(msg))
+			return
+		}
+		
+		user.ID = id
+
+		err = userRepository.UpdateUser(&user)
+
+		if err != nil {
+			w.Write([]byte("User can't update"))
+			return
+		}
+
+		w.Write([]byte("Update User"))
+	}
 }
 
 // удаление
-func deleteUser(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	userID := vars["id"]
-	// В реале: DELETE FROM users WHERE id = ? (с ON DELETE CASCADE удалятся тренировки)
-	sendJSON(w, http.StatusOK, map[string]string{
-		"message": "Пользователь " + userID + " удален",
-	})
+func deleteUser(userRepository *repository.UserRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		id, err := strconv.Atoi(vars["id"])
+		if err != nil {
+			w.Write([]byte("Wrong id"))
+			return
+		}
+
+		err = userRepository.DeleteUser(id)
+
+		if err != nil {
+			w.Write([]byte("User can't delete"))
+			return
+		}
+
+		w.Write([]byte("Delete User"))
+	}
 }
 
 // EXERCISES
-// Просмотр
-func getExercises(w http.ResponseWriter, r *http.Request) {
-	exercises := []map[string]interface{}{
-		{"id": 1, "name": "Жим лежа", "type": "strength"},
-		{"id": 2, "name": "Бег на улице", "type": "cardio_gps"},
+// Просмотр: системные + созданные пользователем
+func getExercises(exerciseRepository *repository.ExerciseRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		exercises, err := exerciseRepository.GetExercises(userID)
+
+		if err != nil {
+			w.Write([]byte("Exercises can't get"))
+			return
+		}
+
+		sendJSON(w, http.StatusOK, exercises)
 	}
-	sendJSON(w, http.StatusOK, exercises)
 }
 
 // Создание
-func createExercise(w http.ResponseWriter, r *http.Request) {
-	var ex Exercise
-	if err := json.NewDecoder(r.Body).Decode(&ex); err != nil {
-		sendJSON(w, http.StatusBadRequest, map[string]string{"error": "Неверный формат"})
-		return
+func createExercise(exerciseRepository *repository.ExerciseRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		var exercise model.Exercise
+		if err := json.NewDecoder(r.Body).Decode(&exercise); err != nil {
+			w.Write([]byte("Wrong JSON"))
+			return
+		}
+		exercise.CreatedBy = &userID
+
+		err = exerciseRepository.CreateExercise(&exercise)
+
+		if err != nil {
+			w.Write([]byte("Exercise can't create"))
+			return
+		}
+
+		w.Write([]byte("Create Exercise"))
 	}
-	sendJSON(w, http.StatusCreated, map[string]string{
-		"message": "Упражнение '" + ex.Name + "' добавлено",
-	})
+}
+
+// Обновление
+func updateExercise(exerciseRepository *repository.ExerciseRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		id, err := strconv.Atoi(vars["exercise_id"])
+		if err != nil {
+			w.Write([]byte("Wrong id"))
+			return
+		}
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		var exercise model.Exercise
+		if err := json.NewDecoder(r.Body).Decode(&exercise); err != nil {
+			w.Write([]byte("Wrong JSON"))
+			return
+		}
+		exercise.ID = id
+		exercise.CreatedBy = &userID
+
+		err = exerciseRepository.UpdateExercise(&exercise)
+
+		if err != nil {
+			w.Write([]byte("Exercise can't update"))
+			return
+		}
+
+		w.Write([]byte("Update Exercise"))
+	}
 }
 
 // Удаление
-func deleteExercise(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	exID := vars["id"]
-	sendJSON(w, http.StatusOK, map[string]string{
-		"message": "Упражнение " + exID + " удалено",
-	})
+func deleteExercise(exerciseRepository *repository.ExerciseRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		id, err := strconv.Atoi(vars["exercise_id"])
+		if err != nil {
+			w.Write([]byte("Wrong id"))
+			return
+		}
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		err = exerciseRepository.DeleteExercise(userID, id)
+
+		if err != nil {
+			w.Write([]byte("Exercise can't delete"))
+			return
+		}
+
+		w.Write([]byte("Delete Exercise"))
+	}
 }
 
 // WORKOUTS
-// Создание
-func createWorkout(w http.ResponseWriter, r *http.Request) {
-	var req CreateWorkoutRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, http.StatusBadRequest, map[string]string{"error": "Неверный JSON"})
-		return
+// Список тренировок пользователя
+func getWorkouts(workoutRepository *repository.WorkoutRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		workouts, err := workoutRepository.GetWorkouts(userID)
+
+		if err != nil {
+			w.Write([]byte("Workouts can't get"))
+			return
+		}
+
+		sendJSON(w, http.StatusOK, workouts)
 	}
-	// Валидация и INSERT в workouts, workout_sets, gps_points
-	sendJSON(w, http.StatusCreated, map[string]string{
-		"message":    "Тренировка сохранена",
-		"workout_id": "100",
-	})
+}
+
+// Одна тренировка с подходами и GPS-точками
+func getWorkout(workoutRepository *repository.WorkoutRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		id, err := strconv.Atoi(vars["workout_id"])
+		if err != nil {
+			w.Write([]byte("Wrong id"))
+			return
+		}
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		workout, err := workoutRepository.GetWorkout(userID, id)
+
+		if err != nil {
+			w.Write([]byte("Workout can't get"))
+			return
+		}
+
+		sendJSON(w, http.StatusOK, workout)
+	}
+}
+
+// Создание
+func createWorkout(workoutRepository *repository.WorkoutRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		var workout model.WorkoutDetails
+		if err := json.NewDecoder(r.Body).Decode(&workout); err != nil {
+			w.Write([]byte("Wrong JSON"))
+			return
+		}
+		workout.UserID = userID
+
+		err = workoutRepository.CreateWorkout(&workout)
+
+		if err != nil {
+			w.Write([]byte("Workout can't create"))
+			return
+		}
+
+		w.Write([]byte("Create Workout"))
+	}
 }
 
 // Обновление, т.е. полная перезапись
-func updateWorkout(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	workoutID := vars["id"]
+func updateWorkout(workoutRepository *repository.WorkoutRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		id, err := strconv.Atoi(vars["workout_id"])
+		if err != nil {
+			w.Write([]byte("Wrong id"))
+			return
+		}
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
 
-	var req CreateWorkoutRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, http.StatusBadRequest, map[string]string{"error": "Неверный JSON"})
-		return
+		var workout model.WorkoutDetails
+		if err := json.NewDecoder(r.Body).Decode(&workout); err != nil {
+			w.Write([]byte("Wrong JSON"))
+			return
+		}
+		workout.ID = id
+		workout.UserID = userID
+
+		err = workoutRepository.UpdateWorkout(&workout)
+
+		if err != nil {
+			w.Write([]byte("Workout can't update"))
+			return
+		}
+
+		w.Write([]byte("Update Workout"))
 	}
-
-	sendJSON(w, http.StatusOK, map[string]string{
-		"message": "Тренировка " + workoutID + " успешно обновлена",
-	})
 }
 
 // Удаление
-func deleteWorkout(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	workoutID := vars["id"]
-	sendJSON(w, http.StatusOK, map[string]string{
-		"message": "Тренировка " + workoutID + " удалена",
-	})
+func deleteWorkout(workoutRepository *repository.WorkoutRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		id, err := strconv.Atoi(vars["workout_id"])
+		if err != nil {
+			w.Write([]byte("Wrong id"))
+			return
+		}
+
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+
+		err = workoutRepository.DeleteWorkout(userID, id)
+
+		if err != nil {
+			w.Write([]byte("Workout can't delete"))
+			return
+		}
+
+		w.Write([]byte("Delete Workout"))
+	}
 }
 
 // ОТЧЕТЫ
 
-func getReport1(w http.ResponseWriter, r *http.Request) {
-	// Отчет 1 Прогресс по объему работы
-	// Тоннаж = Сумма (вес * повторения) за каждый месяц
+// Отчет 1 Прогресс по объему работы
+// Тоннаж = Сумма (вес * повторения) за каждый месяц
+func getReport1(workoutRepository *repository.WorkoutRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+		exerciseID, err := strconv.Atoi(vars["exercise_id"])
+		if err != nil {
+			w.Write([]byte("Wrong exercise_id"))
+			return
+		}
+		period := r.URL.Query().Get("period")
+		if period == "" {
+			period = "month"
+		}
 
-	// типо данные для графика
-	reportData := map[string]interface{}{
-		"report_type": "volume_progress",
-		"exercise":    "Жим лежа",
-		"period":      "month",
-		"labels":      []string{"Июль", "Август", "Сентябрь", "Октябрь"}, // Ось X
-		"data":        []float64{1500.5, 1800.0, 2100.5, 2500.0},         // Ось Y (тоннаж)
-		"unit":        "кг",
+		rows, err := workoutRepository.Report(userID, "volume", period, exerciseID)
+
+		if err != nil {
+			w.Write([]byte("Report can't get"))
+			return
+		}
+
+		sendJSON(w, http.StatusOK, rows)
 	}
-	sendJSON(w, http.StatusOK, reportData)
 }
 
-func getReport2(w http.ResponseWriter, r *http.Request) {
-	// Отчет 2 Прогресс максимального веса по упражнениям
-	// Список упражнений, по месяцам макс вес и приросn %
+// Отчет 2 Прогресс максимального веса по упражнениям
+func getReport2(workoutRepository *repository.WorkoutRepository) HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		userID, err := strconv.Atoi(vars["user_id"])
+		if err != nil {
+			w.Write([]byte("Wrong user_id"))
+			return
+		}
+		exerciseID, _ := strconv.Atoi(r.URL.Query().Get("exercise_id"))
+		period := r.URL.Query().Get("period")
+		if period == "" {
+			period = "month"
+		}
 
-	reportData := map[string]interface{}{
-		"report_type": "max_weight_progress",
-		"period":      "month",
-		"exercise_progress": []map[string]interface{}{
-			{
-				"exercise_name": "Жим лежа",
-				"data": []map[string]interface{}{
-					{"month": "Сентябрь", "max_weight": 100.0, "change_percent": 0.0},
-					{"month": "Октябрь", "max_weight": 105.0, "change_percent": 5.0}, // +5%
-				},
-			},
-			{
-				"exercise_name": "Приседания",
-				"data": []map[string]interface{}{
-					{"month": "Сентябрь", "max_weight": 120.0, "change_percent": 0.0},
-					{"month": "Октябрь", "max_weight": 115.0, "change_percent": -4.16}, // -4.16%
-				},
-			},
-		},
+		rows, err := workoutRepository.Report(userID, "max-weight", period, exerciseID)
+
+		if err != nil {
+			w.Write([]byte("Report can't get"))
+			return
+		}
+
+		sendJSON(w, http.StatusOK, rows)
 	}
-	sendJSON(w, http.StatusOK, reportData)
 }
 
 func main() {
-	r := mux.NewRouter()
+	db, err := sqlx.Connect("postgres", "host=localhost port=54321 user=dev password=devpassword dbname=fit_tracker sslmode=disable")
+	if err != nil {
+		log.Fatalln(err)
+	}
 
+	UserRepository := repository.NewUserRepository(db)
+	ExerciseRepository := repository.NewExerciseRepository(db)
+	WorkoutRepository := repository.NewWorkoutRepository(db)
+
+	r := mux.NewRouter()
 	// Пользователи
-	r.HandleFunc("/api/users", registerUser).Methods("POST") // Регистрация
-	r.HandleFunc("/api/login", loginUser).Methods("POST")    // Вход
-	r.HandleFunc("/api/users/{id}", deleteUser).Methods("DELETE")
+	r.HandleFunc("/users", registerUser(UserRepository)).Methods("POST")
+	r.HandleFunc("/login", loginUser(UserRepository)).Methods("POST")
+	r.HandleFunc("/users/{id}", updateUser(UserRepository)).Methods("PUT")
+	r.HandleFunc("/users/{id}", deleteUser(UserRepository)).Methods("DELETE")
 
 	// Упражнения
-	r.HandleFunc("/api/exercises", getExercises).Methods("GET")
-	r.HandleFunc("/api/exercises", createExercise).Methods("POST")
-	r.HandleFunc("/api/exercises/{id}", deleteExercise).Methods("DELETE")
+	r.HandleFunc("/exercises/{user_id}", getExercises(ExerciseRepository)).Methods("GET")
+	r.HandleFunc("/exercises/{user_id}", createExercise(ExerciseRepository)).Methods("POST")
+	r.HandleFunc("/exercises/{user_id}/{exercise_id}", updateExercise(ExerciseRepository)).Methods("PUT")
+	r.HandleFunc("/exercises/{user_id}/{exercise_id}", deleteExercise(ExerciseRepository)).Methods("DELETE")
 
 	// Тренировки
-	r.HandleFunc("/api/workouts", createWorkout).Methods("POST")
-	r.HandleFunc("/api/workouts/{id}", deleteWorkout).Methods("DELETE")
-	r.HandleFunc("/api/workouts/{id}", updateWorkout).Methods("PUT")
+	r.HandleFunc("/workouts/{user_id}", getWorkouts(WorkoutRepository)).Methods("GET")
+	r.HandleFunc("/workouts/{user_id}/{workout_id}", getWorkout(WorkoutRepository)).Methods("GET")
+	r.HandleFunc("/workouts/{user_id}", createWorkout(WorkoutRepository)).Methods("POST")
+	r.HandleFunc("/workouts/{user_id}/{workout_id}", deleteWorkout(WorkoutRepository)).Methods("DELETE")
+	r.HandleFunc("/workouts/{user_id}/{workout_id}", updateWorkout(WorkoutRepository)).Methods("PUT")
 
 	// Отчеты
-	r.HandleFunc("/api/reports/volume", getReport1).Methods("GET")
-	r.HandleFunc("/api/reports/max-weight", getReport2).Methods("GET")
+	r.HandleFunc("/reports/volume/{user_id}/{exercise_id}", getReport1(WorkoutRepository)).Methods("GET")
+	r.HandleFunc("/reports/max-weight/{user_id}", getReport2(WorkoutRepository)).Methods("GET")
 
 	fmt.Println("Сервер запущен на http://localhost:8080")
 	log.Fatal(http.ListenAndServe(":8080", r))
