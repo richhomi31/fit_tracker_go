@@ -494,7 +494,7 @@ func main() {
 	r.HandleFunc("/exercises/{user_id}/{exercise_id}", updateExercise(ExerciseRepository)).Methods("PUT")
 	r.HandleFunc("/exercises/{user_id}/{exercise_id}", deleteExercise(ExerciseRepository)).Methods("DELETE")
 
-	// Тренировки
+	// Тренировки	 
 	r.HandleFunc("/workouts/{user_id}", getWorkouts(WorkoutRepository)).Methods("GET")
 	r.HandleFunc("/workouts/{user_id}/{workout_id}", getWorkout(WorkoutRepository)).Methods("GET")
 	r.HandleFunc("/workouts/{user_id}", createWorkout(WorkoutRepository)).Methods("POST")

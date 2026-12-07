@@ -2,6 +2,7 @@ package repository
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/richhomi31/fit_tracker_go.git/app/model"
@@ -26,14 +27,43 @@ func (r *WorkoutRepository) GetWorkouts(userID int) ([]model.Workout, error) {
 
 func (r *WorkoutRepository) GetWorkout(userID, id int) (model.WorkoutDetails, error) {
 	result := model.WorkoutDetails{Sets: []model.WorkoutSet{}}
-	err := r.db.Get(&result.Workout, `SELECT * FROM workouts WHERE id = $1 AND user_id = $2`, id, userID)
+	rows := []struct {
+		model.Workout
+		SetID           *int     `db:"set_id"`
+		ExerciseID      *int     `db:"exercise_id"`
+		SetNumber       *int     `db:"set_number"`
+		WeightKg        *float64 `db:"weight_kg"`
+		Reps            *int     `db:"reps"`
+		DurationSeconds *int     `db:"duration_seconds"`
+		DistanceM       *float64 `db:"distance_m"`
+	}{}
+
+	err := r.db.Select(&result, `SELECT *
+		FROM workouts w
+		LEFT JOIN workout_sets ws ON ws.workout_id = w.id
+		WHERE w.id = $1 AND w.user_id = $2
+		ORDER BY ws.id`, id, userID)
+
 	if err != nil {
+		fmt.Println(result)
+
 		return result, err
 	}
-	err = r.db.Select(&result.Sets, `SELECT * FROM workout_sets WHERE workout_id = $1 ORDER BY id`, id)
-	if err != nil {
-		return result, err
+
+	result.Workout = rows[0].Workout
+	for _, row := range rows {
+		result.Sets = append(result.Sets, model.WorkoutSet{
+			ID:              *row.SetID,
+			WorkoutID:       row.Workout.ID,
+			ExerciseID:      *row.ExerciseID,
+			SetNumber:       row.SetNumber,
+			WeightKg:        row.WeightKg,
+			Reps:            row.Reps,
+			DurationSeconds: row.DurationSeconds,
+			DistanceM:       row.DistanceM,
+		})
 	}
+
 	for i := range result.Sets {
 		points := []model.GPSPoint{}
 		err = r.db.Select(&points, `SELECT * FROM gps_points WHERE set_id = $1 ORDER BY recorded_at`, result.Sets[i].ID)
