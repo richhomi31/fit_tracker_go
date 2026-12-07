@@ -4,7 +4,7 @@ import (
 	"errors"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/richhomi31/fit_tracker_go.git/app/model"
+	"github.com/richhomi31/fit_tracker_go.git/internal/app/model"
 )
 
 type ExerciseRepository struct {

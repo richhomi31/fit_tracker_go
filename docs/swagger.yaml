@@ -1,0 +1,475 @@
+basePath: /
+definitions:
+  dto.ExerciseCreateRequest:
+    properties:
+      muscle_group:
+        type: string
+      name:
+        type: string
+      type:
+        description: '"strength", "cardio", "cardio_gps"'
+        type: string
+    type: object
+  dto.ExerciseUpdateRequest:
+    properties:
+      muscle_group:
+        type: string
+      name:
+        type: string
+      type:
+        type: string
+    type: object
+  dto.GPSPointRequest:
+    properties:
+      lat:
+        type: number
+      lon:
+        type: number
+      recorded_at:
+        type: string
+    type: object
+  dto.UserCreateRequest:
+    properties:
+      email:
+        type: string
+      gender:
+        type: string
+      name:
+        type: string
+      password:
+        type: string
+    type: object
+  dto.UserLoginRequest:
+    properties:
+      email:
+        description: email как логин
+        type: string
+      password:
+        type: string
+    type: object
+  dto.UserUpdateRequest:
+    properties:
+      gender:
+        type: string
+      name:
+        type: string
+    type: object
+  dto.WorkoutCreateRequest:
+    properties:
+      finished_at:
+        type: string
+      notes:
+        type: string
+      sets:
+        items:
+          $ref: '#/definitions/dto.WorkoutSetRequest'
+        type: array
+      started_at:
+        type: string
+    type: object
+  dto.WorkoutSetRequest:
+    properties:
+      distance_m:
+        type: number
+      duration_seconds:
+        type: integer
+      exercise_id:
+        type: integer
+      gps_points:
+        items:
+          $ref: '#/definitions/dto.GPSPointRequest'
+        type: array
+      reps:
+        type: integer
+      set_number:
+        type: integer
+      weight_kg:
+        type: number
+    type: object
+  dto.WorkoutUpdateRequest:
+    properties:
+      finished_at:
+        type: string
+      notes:
+        type: string
+      sets:
+        items:
+          $ref: '#/definitions/dto.WorkoutSetRequest'
+        type: array
+      started_at:
+        type: string
+    type: object
+host: localhost:8080
+info:
+  contact: {}
+  description: 'API трекера тренировок: пользователи, упражнения, тренировки, отчеты'
+  title: Fit Tracker API
+  version: "1.0"
+paths:
+  /exercises/{user_id}:
+    get:
+      description: Системные упражнения плюс созданные пользователем
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный user_id
+          schema:
+            type: string
+        "500":
+          description: ошибка базы данных
+          schema:
+            type: string
+      summary: Get exercises
+      tags:
+      - Exercise
+    post:
+      description: Создание пользовательского упражнения
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.ExerciseCreateRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный user_id, неверный JSON или ошибка валидации (name,
+            type)
+          schema:
+            type: string
+      summary: Create exercise
+      tags:
+      - Exercise
+  /exercises/{user_id}/{exercise_id}:
+    delete:
+      description: Удаление собственного упражнения пользователя
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: exercise id
+        in: path
+        name: exercise_id
+        required: true
+        type: integer
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверные id или упражнение не найдено/чужое/используется в
+            подходах
+          schema:
+            type: string
+      summary: Delete exercise
+      tags:
+      - Exercise
+    put:
+      description: Обновление собственного упражнения пользователя
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: exercise id
+        in: path
+        name: exercise_id
+        required: true
+        type: integer
+      - description: request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.ExerciseUpdateRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверные id, неверный JSON, ошибка валидации или упражнение
+            не найдено/чужое
+          schema:
+            type: string
+      summary: Update exercise
+      tags:
+      - Exercise
+  /login:
+    post:
+      description: Вход по email и паролю, возвращает user_id
+      parameters:
+      - description: request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.UserLoginRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный JSON, неверный email или пароль
+          schema:
+            type: string
+      summary: Login user
+      tags:
+      - User
+  /reports/max-weight/{user_id}:
+    get:
+      description: Прогресс максимального веса по всем упражнениям
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: day, week, month (default) or year
+        in: query
+        name: period
+        type: string
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный user_id или недопустимый period
+          schema:
+            type: string
+      summary: Max weight report
+      tags:
+      - Report
+  /reports/volume/{user_id}/{exercise_id}:
+    get:
+      description: Прогресс по объему работы (тоннаж = сумма вес*повторения) по упражнению
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: exercise id
+        in: path
+        name: exercise_id
+        required: true
+        type: integer
+      - description: day, week, month (default) or year
+        in: query
+        name: period
+        type: string
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверные id или недопустимый period
+          schema:
+            type: string
+      summary: Volume report
+      tags:
+      - Report
+  /users:
+    post:
+      description: Регистрация пользователя
+      parameters:
+      - description: request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.UserCreateRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный JSON или ошибка валидации (email, пароль, имя, пол)
+          schema:
+            type: string
+      summary: Create user
+      tags:
+      - User
+  /users/{id}:
+    delete:
+      description: Удаление пользователя вместе с его тренировками
+      parameters:
+      - description: user id
+        in: path
+        name: id
+        required: true
+        type: integer
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный id
+          schema:
+            type: string
+        "500":
+          description: ошибка базы данных
+          schema:
+            type: string
+      summary: Delete user
+      tags:
+      - User
+    put:
+      description: Обновление имени и пола пользователя
+      parameters:
+      - description: user id
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.UserUpdateRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный id, неверный JSON или ошибка валидации
+          schema:
+            type: string
+      summary: Update user
+      tags:
+      - User
+  /workouts/{user_id}:
+    get:
+      description: Список тренировок пользователя
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный user_id
+          schema:
+            type: string
+        "500":
+          description: ошибка базы данных
+          schema:
+            type: string
+      summary: Get workouts
+      tags:
+      - Workout
+    post:
+      description: Создание тренировки с подходами и GPS-точками
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.WorkoutCreateRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверный user_id, неверный JSON или ошибка валидации (started_at,
+            finished_at)
+          schema:
+            type: string
+      summary: Create workout
+      tags:
+      - Workout
+  /workouts/{user_id}/{workout_id}:
+    delete:
+      description: Удаление тренировки пользователя
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: workout id
+        in: path
+        name: workout_id
+        required: true
+        type: integer
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверные id или тренировка не найдена/чужая
+          schema:
+            type: string
+      summary: Delete workout
+      tags:
+      - Workout
+    get:
+      description: Одна тренировка с подходами и GPS-точками
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: workout id
+        in: path
+        name: workout_id
+        required: true
+        type: integer
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверные id или тренировка не найдена/чужая
+          schema:
+            type: string
+      summary: Get workout
+      tags:
+      - Workout
+    put:
+      description: Полная перезапись тренировки
+      parameters:
+      - description: user id
+        in: path
+        name: user_id
+        required: true
+        type: integer
+      - description: workout id
+        in: path
+        name: workout_id
+        required: true
+        type: integer
+      - description: request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.WorkoutUpdateRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: неверные id, неверный JSON, ошибка валидации или тренировка
+            не найдена/чужая
+          schema:
+            type: string
+      summary: Update workout
+      tags:
+      - Workout
+swagger: "2.0"
